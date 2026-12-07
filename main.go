@@ -15,9 +15,11 @@ import (
 	"os/exec"
 	"os/signal"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/Turee/katso/internal/github"
+	"github.com/Turee/katso/internal/hc"
 	"github.com/Turee/katso/internal/watch"
 )
 
@@ -71,14 +73,22 @@ Flags:
   --timeout <dur>       give up after this long (default 0 = forever)
   --max-body <n>        truncate event bodies to n characters (default 1000,
                         0 = no limit)
+  --no-labels           do not label the Herdr Core terminal (see below)
 
 At least one item or --notifications is required.
+
+Herdr Core: when run inside an hc terminal (HC_TERMINAL_ID set, its socket
+present, hc on PATH), katso labels that terminal with one key per watch,
+grouped by type: katso.pr.o/r#12, katso.issue.o/r#40, katso.commit.o/r@sha,
+katso.notifications.all (or .o/r). The value is JSON listing the katso
+processes watching it: {"watchers":[{"pid":..,"since":..,"user":..}]}. On
+exit katso takes itself out; the label goes when its last watcher exits.
 
 Exit codes:
   0    events printed on stdout (one JSON object per line)
   1    error or usage error (message on stderr)
   2    --timeout reached; nothing printed
-  130  interrupted (SIGINT)
+  130  interrupted (SIGINT, SIGTERM or SIGHUP)
 `
 
 // usageError is an invalid command line; usage is printed with it.
@@ -91,7 +101,7 @@ func usagef(format string, a ...any) error {
 }
 
 func main() {
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 	code := run(ctx, os.Args[1:], os.Stdout, os.Stderr)
 	if ctx.Err() != nil && code != exitOK {
 		code = exitInterrupt
@@ -124,6 +134,7 @@ type waitConfig struct {
 	user, host, repo, events string
 	notifications, allNotif  bool
 	excludeSelf, mentions    bool
+	noLabels                 bool
 	interval, timeout        time.Duration
 	maxBody                  int
 	items                    []string
@@ -145,6 +156,7 @@ func parseWaitArgs(args []string) (*waitConfig, error) {
 	fs.DurationVar(&cfg.interval, "interval", watch.DefaultInterval, "")
 	fs.DurationVar(&cfg.timeout, "timeout", 0, "")
 	fs.IntVar(&cfg.maxBody, "max-body", 1000, "")
+	fs.BoolVar(&cfg.noLabels, "no-labels", false, "")
 
 	for {
 		if err := fs.Parse(args); err != nil {
@@ -224,6 +236,26 @@ func runWait(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		sources = append(sources, watch.NewNotificationSource(client, "https://"+cfg.host, cfg.repo, cfg.allNotif, time.Now()))
 	}
 
+	var onBaseline func()
+	if !cfg.noLabels {
+		if term, ok := hc.Detect(); ok {
+			l := &hc.Labeler{Terminal: term}
+			onBaseline = func() {
+				if err := l.Add(ctx, watches(sources), labelWatcher(cfg)); err != nil {
+					fmt.Fprintf(stderr, "katso: warning: hc labels: %v\n", err)
+				}
+			}
+			defer func() {
+				// ctx may be cancelled by now; cleanup gets its own deadline.
+				rctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				defer cancel()
+				if err := l.Remove(rctx); err != nil {
+					fmt.Fprintf(stderr, "katso: warning: hc labels: %v\n", err)
+				}
+			}()
+		}
+	}
+
 	evs, err := watch.Wait(ctx, sources, watch.Options{
 		Interval: cfg.interval,
 		Timeout:  cfg.timeout,
@@ -234,7 +266,8 @@ func runWait(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 			MentionsOnly: cfg.mentions,
 			MaxBody:      cfg.maxBody,
 		},
-		Warn: stderr,
+		Warn:       stderr,
+		OnBaseline: onBaseline,
 	})
 	switch {
 	case errors.Is(err, watch.ErrTimeout):
@@ -257,6 +290,32 @@ func runWait(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		return fail(stderr, err)
 	}
 	return exitOK
+}
+
+// watches lists what the sources watch, for hc labels.
+func watches(sources []watch.Source) []hc.Watch {
+	var ws []hc.Watch
+	for _, s := range sources {
+		if d, ok := s.(watch.Describer); ok {
+			g, id := d.Describe()
+			ws = append(ws, hc.Watch{Group: g, ID: id})
+		}
+	}
+	return ws
+}
+
+// labelWatcher describes this process in an hc label value.
+func labelWatcher(cfg *waitConfig) hc.Watcher {
+	w := hc.Watcher{
+		PID:    os.Getpid(),
+		Since:  time.Now().UTC().Format(time.RFC3339),
+		User:   cfg.user,
+		Events: cfg.events,
+	}
+	if !strings.EqualFold(cfg.host, "github.com") {
+		w.Host = cfg.host
+	}
+	return w
 }
 
 // resolveRefs parses the items, using --repo or the git origin remote for

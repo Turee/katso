@@ -51,6 +51,14 @@ func (s *notificationSource) Name() string {
 	return "notifications"
 }
 
+// Describe returns "notifications" and the repo scope, or "all".
+func (s *notificationSource) Describe() (string, string) {
+	if s.repo != "" {
+		return "notifications", s.repo
+	}
+	return "notifications", "all"
+}
+
 func (s *notificationSource) path() string {
 	p := "/notifications"
 	if s.repo != "" {

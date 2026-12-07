@@ -27,6 +27,7 @@ Flags may appear before or after the items.
 | `--interval <dur>` | `30s` | Poll interval. |
 | `--timeout <dur>` | `0` (forever) | Give up after this long. |
 | `--max-body <n>` | `1000` | Truncate event bodies to n runes (append `…`); `0` = no limit. |
+| `--no-labels` | off | Do not label the Herdr Core terminal. |
 
 At least one item or `--notifications` is required.
 
@@ -43,7 +44,7 @@ At least one item or `--notifications` is required.
 1. Baseline: on start, fetch a snapshot of every source. Errors here are fatal (exit 1).
 2. Every `--interval`, fetch a new snapshot of every source, diff against the previous one, apply filters.
 3. As soon as one poll round yields ≥1 event after filtering, print all of that round's events as JSON lines to stdout and exit 0.
-4. Timeout: print nothing on stdout, exit 2. Errors: message on stderr, exit 1. Usage errors: exit 1 with usage on stderr. SIGINT: exit 130.
+4. Timeout: print nothing on stdout, exit 2. Errors: message on stderr, exit 1. Usage errors: exit 1 with usage on stderr. SIGINT, SIGTERM or SIGHUP: exit 130.
 5. Transient errors during polling (5xx, network, rate limit) are written to stderr as warnings and retried; on rate limit, sleep until the reset time (still bounded by the timeout). 401/403 (non rate limit)/404 are fatal.
 
 Events between two `katso wait` calls are not seen: the baseline is always "now".
@@ -136,6 +137,25 @@ Diff rules:
 
 Notifications: `GET /notifications?participating=true&since=<start>` (or `all=true`; or `/repos/o/r/notifications`). Emit a thread when its `(id, updated_at)` pair was not seen before. Map `subject.url` (`.../repos/o/r/pulls/12`) to item `o/r#12` and html url `https://<host>/o/r/pull/12`.
 
+### `internal/hc` — Herdr Core terminal labels
+
+```go
+func Detect() (terminal string, ok bool) // HC_TERMINAL_ID set, HC_TERMINAL_SOCKET exists, hc on PATH
+type Watch struct { Group, ID string }    // pr|issue|commit|notifications; o/r#12, o/r@sha, o/r or all
+func (w Watch) Key() string               // katso.<group>.<id>
+type Watcher struct { PID int; Since, User, Host, Events string }
+type Value struct { Watchers []Watcher }  // label value (JSON)
+type Labeler struct { Terminal string; Run func(ctx, args...) ([]byte, error); Alive func(pid int) bool }
+func (l *Labeler) Add(ctx, ws []Watch, w Watcher) error // join; drop dead watchers from all katso.* labels
+func (l *Labeler) Remove(ctx) error                     // leave; delete a label when no live watcher remains
+```
+
+- Talks to hc by running `hc get <t> --json` and `hc label <t> k=v... k=` (`k=` removes). Each change is one `hc label` call.
+- Labels are read-modify-write; two katso processes changing the same key at the same instant can lose one entry. A lost entry heals: its owner is re-added on its next run, and dead pids are dropped by the next `Add`.
+- `Remove` does nothing if it cannot read the current labels, so it never drops another process's entry.
+- `watch.Wait` calls `Options.OnBaseline` after the baseline, when `o/r#N` has resolved to pr or issue (sources implement `watch.Describer`). `main` removes labels in a deferred call with its own 5s deadline, so it runs after SIGINT/SIGTERM/SIGHUP too.
+- Not unix: no liveness check, so stale entries stay until removed by hand.
+
 ### `main.go`
 
 Flag parsing (stdlib `flag`, interleaved with positional args), git origin detection, wiring, exit codes.
@@ -145,6 +165,7 @@ Flag parsing (stdlib `flag`, interleaved with positional args), git origin detec
 ```
 main.go
 internal/github/{client.go,token.go,client_test.go}
+internal/hc/{hc.go,alive_unix.go,alive_other.go,hc_test.go}
 internal/watch/{ref.go,event.go,filter.go,snapshot.go,diff.go,notifications.go,wait.go,*_test.go,testdata/}
 flake.nix  .envrc  .gitignore  README.md  INSTALL.md  skills/katso/SKILL.md  docs/design.md
 ```

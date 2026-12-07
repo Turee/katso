@@ -101,6 +101,7 @@ katso wait 12 --host ghe.example.com --repo acme/api --user alice
 | `--interval <dur>` | `30s` | Poll interval. |
 | `--timeout <dur>` | `0` (forever) | Give up after this long. |
 | `--max-body <n>` | `1000` | Truncate event bodies to n characters (appends `…`); `0` = no limit. |
+| `--no-labels` | off | Do not label the Herdr Core terminal (see [Herdr Core](#herdr-core)). |
 
 At least one item or `--notifications` is required.
 
@@ -141,7 +142,7 @@ reason).
 | `0` | Events printed on stdout |
 | `1` | Error or usage error (message on stderr) |
 | `2` | `--timeout` reached; nothing printed |
-| `130` | Interrupted (SIGINT) |
+| `130` | Interrupted (SIGINT, SIGTERM or SIGHUP) |
 
 Transient errors while polling (5xx, network, rate limit) are printed to stderr
 as warnings and retried; on rate limit katso sleeps until the reset time.
@@ -152,6 +153,40 @@ as warnings and retried; on rate limit katso sleeps until the reset time.
 Each `katso wait` starts from a fresh snapshot, so anything that happens
 between two calls is missed. If you loop, act on the output quickly and re-arm,
 or check the item's current state yourself after each wake-up.
+
+## Herdr Core
+
+When katso runs inside a [Herdr Core](https://herdr.dev) terminal (`hc`), it
+labels that terminal with what it is watching, so Herdr and other agents can
+see who waits on what. It detects hc from `HC_TERMINAL_ID`, the socket in
+`HC_TERMINAL_SOCKET` and an `hc` binary on `PATH`. Nothing to set up; turn it
+off with `--no-labels`.
+
+One label per watched thing, grouped by type:
+
+| Watch | Label key |
+|---|---|
+| Pull request | `katso.pr.acme/api#12` |
+| Issue | `katso.issue.acme/web#40` |
+| Commit | `katso.commit.acme/api@3f2c1ab` |
+| Notifications | `katso.notifications.all`, or `katso.notifications.acme/api` with `--repo` |
+
+The value is JSON listing every katso process watching that key:
+
+```json
+{"watchers":[{"pid":4242,"since":"2026-12-07T10:00:00Z","user":"alice","events":"review,comment"}]}
+```
+
+`host` is added when it is not `github.com`, `events` when `--events` was
+given. Labels appear once the baseline is recorded. On exit (events, timeout,
+error, SIGINT, SIGTERM or SIGHUP) katso takes its own entry out and removes
+the label when no other live watcher is left. Entries of katso processes that
+died without cleaning up (SIGKILL) are dropped by the next katso that labels
+the same terminal. Label errors are warnings on stderr and never stop a wait.
+
+```sh
+hc get "$HC_TERMINAL_ID" --json | jq '.labels | with_entries(select(.key | startswith("katso.")))'
+```
 
 ## Development
 

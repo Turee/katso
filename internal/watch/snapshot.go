@@ -294,6 +294,16 @@ func NewItemSource(c *github.Client, ref Ref) Source {
 
 func (s *itemSource) Name() string { return s.ref.String() }
 
+// Describe returns the item's kind (pr, issue or commit; "item" before the
+// first Poll resolves o/r#N) and "o/r#N" or "o/r@sha".
+func (s *itemSource) Describe() (string, string) {
+	kind := s.ref.Kind
+	if kind == "" {
+		kind = "item"
+	}
+	return kind, s.ref.String()
+}
+
 func (s *itemSource) Poll(ctx context.Context) ([]Event, error) {
 	snap, err := s.fetch(ctx)
 	if err != nil {

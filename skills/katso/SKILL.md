@@ -80,6 +80,14 @@ when relevant, `actor`, `url`, `body` (truncated to 1000 characters; raise with
 can carry several lines: handle all of them. Fetch full context with
 `gh pr view`, `gh api` or the `url` when the body is cut off.
 
+## Inside Herdr Core
+
+In an `hc` terminal katso labels it while it waits (`katso.pr.o/r#12`,
+`katso.issue.…`, `katso.commit.…`, `katso.notifications.…`) and removes the
+label when the last katso watching it exits. Nothing to do; `--no-labels`
+turns it off. Warnings starting `katso: warning: hc labels:` do not affect
+the wait.
+
 ## Re-arming
 
 The baseline is the moment katso starts, so anything that lands between two

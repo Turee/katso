@@ -141,3 +141,23 @@ func TestNotificationSourcePoll(t *testing.T) {
 		t.Fatalf("repeat: %v %v", evs, err)
 	}
 }
+
+func TestDescribe(t *testing.T) {
+	cases := []struct {
+		src       Source
+		group, id string
+	}{
+		{NewItemSource(nil, Ref{Owner: "acme", Repo: "api", Number: 12}), "item", "acme/api#12"},
+		{NewItemSource(nil, Ref{Owner: "acme", Repo: "api", Number: 12, Kind: "pr"}), "pr", "acme/api#12"},
+		{NewItemSource(nil, Ref{Owner: "acme", Repo: "web", Number: 40, Kind: "issue"}), "issue", "acme/web#40"},
+		{NewItemSource(nil, Ref{Owner: "acme", Repo: "api", SHA: "3f2c1ab", Kind: "commit"}), "commit", "acme/api@3f2c1ab"},
+		{NewNotificationSource(nil, "https://github.com", "", false, time.Time{}), "notifications", "all"},
+		{NewNotificationSource(nil, "https://github.com", "acme/api", false, time.Time{}), "notifications", "acme/api"},
+	}
+	for _, c := range cases {
+		g, id := c.src.(Describer).Describe()
+		if g != c.group || id != c.id {
+			t.Errorf("%s: Describe() = %q, %q; want %q, %q", c.src.Name(), g, id, c.group, c.id)
+		}
+	}
+}

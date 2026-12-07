@@ -19,12 +19,23 @@ type Source interface {
 	Poll(ctx context.Context) ([]Event, error)
 }
 
+// Describer is implemented by sources that can say what they watch.
+// Group is pr, issue, commit or notifications; id is "o/r#12", "o/r@sha",
+// or for notifications the repo "o/r" or "all". An item given as o/r#12
+// reports pr or issue only after its first Poll.
+type Describer interface {
+	Describe() (group, id string)
+}
+
 // Options configures Wait.
 type Options struct {
 	Interval time.Duration // poll interval; <= 0 means 30s
 	Timeout  time.Duration // overall limit; 0 = forever
 	Filter   Filter
 	Warn     io.Writer // transient-error warnings; nil = discard
+	// OnBaseline, if set, runs once after every source has recorded its
+	// baseline, before the first wait.
+	OnBaseline func()
 }
 
 // ErrTimeout is returned by Wait when Options.Timeout elapses.
@@ -72,6 +83,9 @@ func Wait(ctx context.Context, sources []Source, opt Options) ([]Event, error) {
 			}
 			return nil, fmt.Errorf("%s: %w", s.Name(), err)
 		}
+	}
+	if opt.OnBaseline != nil {
+		opt.OnBaseline()
 	}
 
 	for {

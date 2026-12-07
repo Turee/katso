@@ -222,3 +222,35 @@ func TestWaitNoSources(t *testing.T) {
 		t.Fatal("expected error")
 	}
 }
+
+func TestWaitCallsOnBaselineOnceAfterBaseline(t *testing.T) {
+	a := &fakeSource{name: "a", steps: []fakeStep{
+		{},
+		{evs: []Event{{Type: TypeComment, Summary: "a1"}}},
+	}}
+	var calls, pollsAtCall int
+	_, err := Wait(context.Background(), []Source{a}, Options{
+		Interval: tick,
+		OnBaseline: func() {
+			calls++
+			pollsAtCall = a.Calls()
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if calls != 1 || pollsAtCall != 1 {
+		t.Errorf("OnBaseline calls = %d after %d polls; want 1 after 1", calls, pollsAtCall)
+	}
+}
+
+func TestWaitSkipsOnBaselineWhenBaselineFails(t *testing.T) {
+	a := &fakeSource{name: "a", steps: []fakeStep{{err: errors.New("boom")}}}
+	called := false
+	if _, err := Wait(context.Background(), []Source{a}, Options{Interval: tick, OnBaseline: func() { called = true }}); err == nil {
+		t.Fatal("want baseline error")
+	}
+	if called {
+		t.Error("OnBaseline ran after a failed baseline")
+	}
+}
