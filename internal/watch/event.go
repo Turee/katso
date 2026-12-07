@@ -43,7 +43,7 @@ const (
 )
 
 // Mentions reports whether body mentions @user, using the rule
-// (?i)(^|[^\w@/])@<user>([^\w-]|$). "@Turee" does not match "@Turee-TT",
+// (?i)(^|[^\w@/])@<user>([^\w-]|$). "@Turee" does not match "@Turee-bot",
 // "a@Turee" or "o/@Turee".
 func Mentions(body, user string) bool {
 	if user == "" || body == "" {

@@ -15,8 +15,8 @@ func TestMentions(t *testing.T) {
 		{"hi @turee.", true},
 		{"(@TUREE)", true},
 		{"line1\n@Turee please", true},
-		{"@Turee-TT", false},
-		{"hi @Turee-TT please", false},
+		{"@Turee-bot", false},
+		{"hi @Turee-bot please", false},
 		{"@Tureex", false},
 		{"@Turee_x", false},
 		{"mail me at a@Turee", false},
@@ -101,7 +101,7 @@ func TestFilterExcludeSelf(t *testing.T) {
 func TestFilterMentionsOnly(t *testing.T) {
 	evs := []Event{
 		{Type: "comment", Body: "hey @turee"},                 // keep
-		{Type: "comment", Body: "hey @Turee-TT"},              // drop
+		{Type: "comment", Body: "hey @Turee-bot"},             // drop
 		{Type: "review", Body: "no mention"},                  // drop
 		{Type: "review_comment", Body: "cc @Turee: fix"},      // keep
 		{Type: "assign", Target: "TUREE"},                     // keep
