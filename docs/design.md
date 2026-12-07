@@ -151,10 +151,12 @@ func (l *Labeler) Remove(ctx) error                     // leave; delete a label
 ```
 
 - Talks to hc by running `hc get <t> --json` and `hc label <t> k=v... k=` (`k=` removes). Each change is one `hc label` call.
-- Labels are read-modify-write; two katso processes changing the same key at the same instant can lose one entry. A lost entry heals: its owner is re-added on its next run, and dead pids are dropped by the next `Add`.
-- `Remove` does nothing if it cannot read the current labels, so it never drops another process's entry.
-- `watch.Wait` calls `Options.OnBaseline` after the baseline, when `o/r#N` has resolved to pr or issue (sources implement `watch.Describer`). `main` removes labels in a deferred call with its own 5s deadline, so it runs after SIGINT/SIGTERM/SIGHUP too.
-- Not unix: no liveness check, so stale entries stay until removed by hand.
+- Labels are read-modify-write, so `Add` and `Remove` hold an exclusive `flock` on `$TMPDIR/katso-hc-<terminal>.lock` around it; katso processes on one machine take turns.
+- `Add` and `Remove` set nothing if they cannot read the current labels, so they never drop another process's entry.
+- `watch.Wait` calls `Options.OnBaseline(ctx)` after the baseline, when `o/r#N` has resolved to pr or issue (sources implement `watch.Describer`). `main` gives `Add` a 5s deadline under the wait's context, so a stuck hc cannot hold up the wait.
+- `main` removes labels with a fresh 5s deadline once `Wait` returns, before printing (a closed stdout pipe kills katso with SIGPIPE on write), and again in a defer for early returns; it runs after SIGINT/SIGTERM/SIGHUP too.
+- Dead watchers are found with `kill(pid, 0)`; a reused pid keeps an entry until that process ends.
+- Not unix: no liveness check and no lock, so stale entries stay until removed by hand and concurrent katso processes can lose an entry.
 
 ### `main.go`
 

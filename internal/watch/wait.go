@@ -34,8 +34,8 @@ type Options struct {
 	Filter   Filter
 	Warn     io.Writer // transient-error warnings; nil = discard
 	// OnBaseline, if set, runs once after every source has recorded its
-	// baseline, before the first wait.
-	OnBaseline func()
+	// baseline, before the first wait. Its ctx carries the timeout.
+	OnBaseline func(ctx context.Context)
 }
 
 // ErrTimeout is returned by Wait when Options.Timeout elapses.
@@ -85,7 +85,7 @@ func Wait(ctx context.Context, sources []Source, opt Options) ([]Event, error) {
 		}
 	}
 	if opt.OnBaseline != nil {
-		opt.OnBaseline()
+		opt.OnBaseline(ctx)
 	}
 
 	for {

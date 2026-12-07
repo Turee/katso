@@ -15,6 +15,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -236,23 +237,32 @@ func runWait(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		sources = append(sources, watch.NewNotificationSource(client, "https://"+cfg.host, cfg.repo, cfg.allNotif, time.Now()))
 	}
 
-	var onBaseline func()
+	var onBaseline func(context.Context)
+	removeLabels := func() {}
 	if !cfg.noLabels {
 		if term, ok := hc.Detect(); ok {
 			l := &hc.Labeler{Terminal: term}
-			onBaseline = func() {
-				if err := l.Add(ctx, watches(sources), labelWatcher(cfg)); err != nil {
+			// Labels are a display aid: each hc step gets a short deadline so a
+			// stuck hc cannot hold up the wait or its exit.
+			onBaseline = func(ctx context.Context) {
+				actx, cancel := context.WithTimeout(ctx, 5*time.Second)
+				defer cancel()
+				if err := l.Add(actx, watches(sources), labelWatcher(cfg)); err != nil {
 					fmt.Fprintf(stderr, "katso: warning: hc labels: %v\n", err)
 				}
 			}
-			defer func() {
-				// ctx may be cancelled by now; cleanup gets its own deadline.
-				rctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-				defer cancel()
-				if err := l.Remove(rctx); err != nil {
-					fmt.Fprintf(stderr, "katso: warning: hc labels: %v\n", err)
-				}
-			}()
+			var once sync.Once
+			removeLabels = func() {
+				once.Do(func() {
+					// ctx may be cancelled by now; cleanup gets its own deadline.
+					rctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+					defer cancel()
+					if err := l.Remove(rctx); err != nil {
+						fmt.Fprintf(stderr, "katso: warning: hc labels: %v\n", err)
+					}
+				})
+			}
+			defer removeLabels()
 		}
 	}
 
@@ -277,6 +287,9 @@ func runWait(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	case err != nil:
 		return fail(stderr, err)
 	}
+
+	// Before printing: a closed stdout pipe kills katso with SIGPIPE on write.
+	removeLabels()
 
 	w := bufio.NewWriter(stdout)
 	enc := json.NewEncoder(w)

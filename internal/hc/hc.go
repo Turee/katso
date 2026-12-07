@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"sort"
 	"strings"
 )
@@ -63,6 +64,9 @@ type Labeler struct {
 	Run func(ctx context.Context, args ...string) ([]byte, error)
 	// Alive reports whether a process exists. Nil uses the OS.
 	Alive func(pid int) bool
+	// Lock serializes label changes on the terminal between katso
+	// processes and returns the unlock func. Nil uses a file lock.
+	Lock func(ctx context.Context) (unlock func(), err error)
 
 	pid  int
 	keys []string // keys this process joined
@@ -70,12 +74,18 @@ type Labeler struct {
 
 // Add joins w to one label per watch, creating labels that do not exist.
 // Watchers whose process is gone are dropped from every katso label on the
-// terminal, and labels left with none are removed.
+// terminal, and labels left with none are removed. If the current labels
+// cannot be read, Add sets nothing, so it never drops other watchers.
 func (l *Labeler) Add(ctx context.Context, ws []Watch, w Watcher) error {
 	l.pid = w.PID
+	unlock, err := l.lock(ctx)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	labels, err := l.labels(ctx)
 	if err != nil {
-		labels = map[string]string{} // still label; others' entries are unknown
+		return err
 	}
 	ours := map[string]bool{}
 	for _, wt := range ws {
@@ -112,6 +122,11 @@ func (l *Labeler) Remove(ctx context.Context) error {
 	if len(l.keys) == 0 {
 		return nil
 	}
+	unlock, err := l.lock(ctx)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	labels, err := l.labels(ctx)
 	if err != nil {
 		return err // without the current values we could drop other watchers
@@ -181,6 +196,24 @@ func encode(v Value) string {
 	}
 	b, _ := json.Marshal(v)
 	return string(b)
+}
+
+func (l *Labeler) lock(ctx context.Context) (func(), error) {
+	if l.Lock != nil {
+		return l.Lock(ctx)
+	}
+	return lockFile(ctx, lockPath(l.Terminal))
+}
+
+// lockPath is a per-terminal lock file in the temp dir.
+func lockPath(terminal string) string {
+	safe := strings.Map(func(r rune) rune {
+		if r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '-' || r == '.' {
+			return r
+		}
+		return '_'
+	}, terminal)
+	return filepath.Join(os.TempDir(), "katso-hc-"+safe+".lock")
 }
 
 func (l *Labeler) labels(ctx context.Context) (map[string]string, error) {

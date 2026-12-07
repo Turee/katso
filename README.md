@@ -180,9 +180,13 @@ The value is JSON listing every katso process watching that key:
 `host` is added when it is not `github.com`, `events` when `--events` was
 given. Labels appear once the baseline is recorded. On exit (events, timeout,
 error, SIGINT, SIGTERM or SIGHUP) katso takes its own entry out and removes
-the label when no other live watcher is left. Entries of katso processes that
-died without cleaning up (SIGKILL) are dropped by the next katso that labels
-the same terminal. Label errors are warnings on stderr and never stop a wait.
+the label when no other live watcher is left. On macOS and Linux, entries of
+katso processes that died without cleaning up (SIGKILL) are dropped by the
+next katso that labels the same terminal; an entry whose pid has been reused
+by another process stays until that process ends. katso processes on one
+machine take turns changing a terminal's labels (a lock file in the temp
+dir). Each hc call has a 5 second limit; label errors are warnings on stderr
+and never change the wait or its exit code.
 
 ```sh
 hc get "$HC_TERMINAL_ID" --json | jq '.labels | with_entries(select(.key | startswith("katso.")))'

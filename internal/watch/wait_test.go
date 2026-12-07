@@ -231,7 +231,7 @@ func TestWaitCallsOnBaselineOnceAfterBaseline(t *testing.T) {
 	var calls, pollsAtCall int
 	_, err := Wait(context.Background(), []Source{a}, Options{
 		Interval: tick,
-		OnBaseline: func() {
+		OnBaseline: func(context.Context) {
 			calls++
 			pollsAtCall = a.Calls()
 		},
@@ -247,7 +247,7 @@ func TestWaitCallsOnBaselineOnceAfterBaseline(t *testing.T) {
 func TestWaitSkipsOnBaselineWhenBaselineFails(t *testing.T) {
 	a := &fakeSource{name: "a", steps: []fakeStep{{err: errors.New("boom")}}}
 	called := false
-	if _, err := Wait(context.Background(), []Source{a}, Options{Interval: tick, OnBaseline: func() { called = true }}); err == nil {
+	if _, err := Wait(context.Background(), []Source{a}, Options{Interval: tick, OnBaseline: func(context.Context) { called = true }}); err == nil {
 		t.Fatal("want baseline error")
 	}
 	if called {

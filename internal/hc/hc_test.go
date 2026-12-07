@@ -4,19 +4,31 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"path/filepath"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 )
 
 // fakeHC keeps one terminal's labels and records label calls.
 type fakeHC struct {
-	labels  map[string]string
-	calls   int
-	failGet bool
+	mu       sync.Mutex
+	labels   map[string]string
+	calls    int
+	failGet  bool
+	getDelay time.Duration // widens the read-modify-write window
 }
 
+func noLock(context.Context) (func(), error) { return func() {}, nil }
+
 func (f *fakeHC) run(_ context.Context, args ...string) ([]byte, error) {
+	if args[0] == "get" && f.getDelay > 0 {
+		time.Sleep(f.getDelay)
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	switch args[0] {
 	case "get":
 		if f.failGet {
@@ -108,8 +120,8 @@ func TestWatchKey(t *testing.T) {
 func TestLastWatcherRemovesLabel(t *testing.T) {
 	f := &fakeHC{labels: map[string]string{}}
 	alive := func(int) bool { return true }
-	a := &Labeler{Terminal: "t7", Run: f.run, Alive: alive}
-	b := &Labeler{Terminal: "t7", Run: f.run, Alive: alive}
+	a := &Labeler{Terminal: "t7", Run: f.run, Alive: alive, Lock: noLock}
+	b := &Labeler{Terminal: "t7", Run: f.run, Alive: alive, Lock: noLock}
 	key := "katso.pr.acme/api#12"
 	ctx := context.Background()
 
@@ -152,7 +164,7 @@ func TestAddDropsDeadWatchers(t *testing.T) {
 		"katso.issue.acme/web#3":  "not json",      // unknown format: left alone
 		"katso.commit.acme/api@1": label(333, 111), // 111 dead
 	}}
-	l := &Labeler{Terminal: "t7", Run: f.run, Alive: func(pid int) bool { return pid != 111 }}
+	l := &Labeler{Terminal: "t7", Run: f.run, Alive: func(pid int) bool { return pid != 111 }, Lock: noLock}
 	if err := l.Add(context.Background(), []Watch{{"pr", "acme/api#12"}}, watcher(999)); err != nil {
 		t.Fatal(err)
 	}
@@ -180,8 +192,8 @@ func TestRemoveDropsDeadWatchers(t *testing.T) {
 	f := &fakeHC{labels: map[string]string{}}
 	dead := map[int]bool{}
 	alive := func(pid int) bool { return !dead[pid] }
-	a := &Labeler{Terminal: "t7", Run: f.run, Alive: alive}
-	b := &Labeler{Terminal: "t7", Run: f.run, Alive: alive}
+	a := &Labeler{Terminal: "t7", Run: f.run, Alive: alive, Lock: noLock}
+	b := &Labeler{Terminal: "t7", Run: f.run, Alive: alive, Lock: noLock}
 	ctx := context.Background()
 	_ = a.Add(ctx, []Watch{{"pr", "acme/api#12"}}, watcher(100))
 	_ = b.Add(ctx, []Watch{{"pr", "acme/api#12"}}, watcher(200))
@@ -197,7 +209,7 @@ func TestRemoveDropsDeadWatchers(t *testing.T) {
 
 func TestRemoveWhenGetFailsKeepsLabels(t *testing.T) {
 	f := &fakeHC{labels: map[string]string{}}
-	l := &Labeler{Terminal: "t7", Run: f.run, Alive: func(int) bool { return true }}
+	l := &Labeler{Terminal: "t7", Run: f.run, Alive: func(int) bool { return true }, Lock: noLock}
 	if err := l.Add(context.Background(), []Watch{{"pr", "acme/api#12"}}, watcher(999)); err != nil {
 		t.Fatal(err)
 	}
@@ -210,13 +222,77 @@ func TestRemoveWhenGetFailsKeepsLabels(t *testing.T) {
 	}
 }
 
-func TestAddWhenGetFailsStillLabels(t *testing.T) {
-	f := &fakeHC{labels: map[string]string{}, failGet: true}
-	l := &Labeler{Terminal: "t7", Run: f.run}
-	if err := l.Add(context.Background(), []Watch{{"commit", "acme/api@3f2c1ab"}}, watcher(999)); err != nil {
-		t.Fatal(err)
+func TestAddWhenGetFailsSetsNothing(t *testing.T) {
+	f := &fakeHC{labels: map[string]string{"katso.pr.acme/api#12": label(100)}, failGet: true}
+	l := &Labeler{Terminal: "t7", Run: f.run, Alive: func(int) bool { return true }, Lock: noLock}
+	if err := l.Add(context.Background(), []Watch{{"pr", "acme/api#12"}}, watcher(999)); err == nil {
+		t.Fatal("Add succeeded without reading the labels")
 	}
-	if got := pids(t, f, "katso.commit.acme/api@3f2c1ab"); !reflect.DeepEqual(got, []int{999}) {
-		t.Errorf("watchers = %v, want [999]", got)
+	if f.calls != 0 {
+		t.Errorf("Add made %d label calls, want 0", f.calls)
+	}
+	if err := l.Remove(context.Background()); err != nil || f.calls != 0 {
+		t.Error("Remove after a failed Add should do nothing")
+	}
+}
+
+// TestConcurrentWatchersKeepAllEntries starts and stops watchers at the
+// same time; the file lock must keep every read-modify-write whole.
+func TestConcurrentWatchersKeepAllEntries(t *testing.T) {
+	f := &fakeHC{labels: map[string]string{}, getDelay: 5 * time.Millisecond}
+	path := filepath.Join(t.TempDir(), "t7.lock")
+	lock := func(ctx context.Context) (func(), error) { return lockFile(ctx, path) }
+	const n = 8
+	ls := make([]*Labeler, n)
+	var wg sync.WaitGroup
+	for i := range ls {
+		ls[i] = &Labeler{Terminal: "t7", Run: f.run, Alive: func(int) bool { return true }, Lock: lock}
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			if err := ls[i].Add(context.Background(), []Watch{{"pr", "acme/api#12"}}, watcher(100+i)); err != nil {
+				t.Error(err)
+			}
+		}(i)
+	}
+	wg.Wait()
+	if got := pids(t, f, "katso.pr.acme/api#12"); len(got) != n {
+		t.Fatalf("watchers = %v, want %d", got, n)
+	}
+	for i := range ls[:n-1] {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			if err := ls[i].Remove(context.Background()); err != nil {
+				t.Error(err)
+			}
+		}(i)
+	}
+	wg.Wait()
+	if got := pids(t, f, "katso.pr.acme/api#12"); !reflect.DeepEqual(got, []int{100 + n - 1}) {
+		t.Fatalf("after %d exits watchers = %v, want [%d]", n-1, got, 100+n-1)
+	}
+}
+
+func TestHungHCReturnsAtDeadline(t *testing.T) {
+	hung := func(ctx context.Context, _ ...string) ([]byte, error) {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	l := &Labeler{Terminal: "t7", Run: hung, Lock: noLock}
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	if err := l.Add(ctx, []Watch{{"pr", "acme/api#12"}}, watcher(999)); err == nil {
+		t.Fatal("want an error from a hung hc")
+	}
+	if d := time.Since(start); d > time.Second {
+		t.Errorf("Add took %v with a 50ms deadline", d)
+	}
+}
+
+func TestLockPath(t *testing.T) {
+	if got := filepath.Base(lockPath("vps/t1b")); got != "katso-hc-vps_t1b.lock" {
+		t.Errorf("lockPath = %q", got)
 	}
 }
