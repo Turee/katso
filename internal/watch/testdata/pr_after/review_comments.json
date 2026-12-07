@@ -1,0 +1,26 @@
+[
+  {
+    "id": 9001,
+    "pull_request_review_id": 7001,
+    "path": "fetch.go",
+    "line": 10,
+    "original_line": 10,
+    "commit_id": "1111111111111111111111111111111111111111",
+    "user": {"login": "carol", "id": 103},
+    "body": "nit: name",
+    "html_url": "https://github.com/octo/hello/pull/12#discussion_r9001",
+    "created_at": "2026-12-01T10:10:00Z"
+  },
+  {
+    "id": 9002,
+    "pull_request_review_id": 7003,
+    "path": "retry.go",
+    "line": null,
+    "original_line": 42,
+    "commit_id": "2222222222222222222222222222222222222222",
+    "user": {"login": "bob", "id": 102},
+    "body": "Consider jitter here.",
+    "html_url": "https://github.com/octo/hello/pull/12#discussion_r9002",
+    "created_at": "2026-12-01T11:45:00Z"
+  }
+]

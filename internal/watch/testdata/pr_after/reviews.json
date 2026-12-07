@@ -1,0 +1,37 @@
+[
+  {
+    "id": 7001,
+    "user": {"login": "carol", "id": 103},
+    "body": "",
+    "state": "COMMENTED",
+    "html_url": "https://github.com/octo/hello/pull/12#pullrequestreview-7001",
+    "commit_id": "1111111111111111111111111111111111111111",
+    "submitted_at": "2026-12-01T10:10:00Z"
+  },
+  {
+    "id": 7002,
+    "user": {"login": "Turee", "id": 104},
+    "body": "Looks good after the fix.",
+    "state": "COMMENTED",
+    "html_url": "https://github.com/octo/hello/pull/12#pullrequestreview-7002",
+    "commit_id": "2222222222222222222222222222222222222222",
+    "submitted_at": "2026-12-01T11:30:00Z"
+  },
+  {
+    "id": 7003,
+    "user": {"login": "bob", "id": 102},
+    "body": "LGTM",
+    "state": "APPROVED",
+    "html_url": "https://github.com/octo/hello/pull/12#pullrequestreview-7003",
+    "commit_id": "2222222222222222222222222222222222222222",
+    "submitted_at": "2026-12-01T11:45:00Z"
+  },
+  {
+    "id": 7004,
+    "user": {"login": "dave", "id": 105},
+    "body": "half written",
+    "state": "PENDING",
+    "html_url": "https://github.com/octo/hello/pull/12#pullrequestreview-7004",
+    "commit_id": "2222222222222222222222222222222222222222"
+  }
+]

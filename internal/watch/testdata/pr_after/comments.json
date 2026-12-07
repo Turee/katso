@@ -1,0 +1,20 @@
+[
+  {
+    "id": 5001,
+    "html_url": "https://github.com/octo/hello/pull/12#issuecomment-5001",
+    "user": {"login": "alice", "id": 101},
+    "body": "Ready soon.",
+    "created_at": "2026-12-01T10:05:00Z",
+    "updated_at": "2026-12-01T10:05:00Z",
+    "author_association": "OWNER"
+  },
+  {
+    "id": 5002,
+    "html_url": "https://github.com/octo/hello/pull/12#issuecomment-5002",
+    "user": {"login": "bob", "id": 102},
+    "body": "@Turee can you take a look?",
+    "created_at": "2026-12-01T11:00:00Z",
+    "updated_at": "2026-12-01T11:00:00Z",
+    "author_association": "MEMBER"
+  }
+]

@@ -1,0 +1,11 @@
+[
+  {
+    "id": 5001,
+    "html_url": "https://github.com/octo/hello/pull/12#issuecomment-5001",
+    "user": {"login": "alice", "id": 101},
+    "body": "Ready soon.",
+    "created_at": "2026-12-01T10:05:00Z",
+    "updated_at": "2026-12-01T10:05:00Z",
+    "author_association": "OWNER"
+  }
+]

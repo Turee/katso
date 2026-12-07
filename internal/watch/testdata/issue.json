@@ -1,0 +1,17 @@
+{
+  "url": "https://api.github.com/repos/octo/hello/issues/7",
+  "html_url": "https://github.com/octo/hello/issues/7",
+  "id": 222,
+  "number": 7,
+  "title": "Crash on empty input",
+  "user": {"login": "erin", "id": 106},
+  "labels": [{"id": 3, "name": "bug"}],
+  "state": "closed",
+  "assignees": [],
+  "comments": 0,
+  "created_at": "2026-12-01T09:00:00Z",
+  "updated_at": "2026-12-02T09:00:00Z",
+  "closed_at": "2026-12-02T09:00:00Z",
+  "closed_by": {"login": "alice", "id": 101},
+  "body": "Steps..."
+}

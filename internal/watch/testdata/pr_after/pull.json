@@ -1,0 +1,27 @@
+{
+  "url": "https://api.github.com/repos/octo/hello/pulls/12",
+  "id": 1934567890,
+  "html_url": "https://github.com/octo/hello/pull/12",
+  "number": 12,
+  "state": "closed",
+  "locked": false,
+  "title": "Add retry to fetcher",
+  "user": {"login": "alice", "id": 101, "type": "User"},
+  "body": "Retries transient errors.",
+  "labels": [
+    {"id": 1, "name": "enhancement", "color": "a2eeef", "default": true},
+    {"id": 3, "name": "bug", "color": "d73a4a", "default": true}
+  ],
+  "assignees": [{"login": "alice", "id": 101}, {"login": "Turee", "id": 104}],
+  "requested_reviewers": [{"login": "bob", "id": 102}, {"login": "dave", "id": 105}],
+  "requested_teams": [],
+  "head": {"label": "alice:retry", "ref": "retry", "sha": "2222222222222222222222222222222222222222"},
+  "base": {"label": "octo:main", "ref": "main", "sha": "0000000000000000000000000000000000000000"},
+  "draft": false,
+  "merged": true,
+  "merged_at": "2026-12-01T12:00:00Z",
+  "merged_by": {"login": "bob", "id": 102},
+  "closed_at": "2026-12-01T12:00:00Z",
+  "created_at": "2026-12-01T10:00:00Z",
+  "updated_at": "2026-12-01T12:00:00Z"
+}

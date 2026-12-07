@@ -1,0 +1,224 @@
+package watch
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/Turee/katso/internal/github"
+)
+
+// fakeSource returns scripted results, one per Poll call. After the script
+// runs out it returns no events.
+type fakeSource struct {
+	name  string
+	mu    sync.Mutex
+	steps []fakeStep
+	calls int
+}
+
+type fakeStep struct {
+	evs []Event
+	err error
+}
+
+func (f *fakeSource) Name() string { return f.name }
+
+func (f *fakeSource) Poll(ctx context.Context) ([]Event, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	i := f.calls
+	f.calls++
+	if i < len(f.steps) {
+		return f.steps[i].evs, f.steps[i].err
+	}
+	return nil, nil
+}
+
+func (f *fakeSource) Calls() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.calls
+}
+
+const tick = 5 * time.Millisecond
+
+func TestWaitReturnsFirstRoundWithEvents(t *testing.T) {
+	a := &fakeSource{name: "a", steps: []fakeStep{
+		{}, // baseline
+		{},
+		{evs: []Event{{Type: TypeComment, Summary: "a1"}}},
+	}}
+	b := &fakeSource{name: "b", steps: []fakeStep{
+		{},
+		{},
+		{evs: []Event{{Type: TypeReview, Summary: "b1"}}},
+	}}
+	evs, err := Wait(context.Background(), []Source{a, b}, Options{Interval: tick})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(evs) != 2 || evs[0].Summary != "a1" || evs[1].Summary != "b1" {
+		t.Fatalf("events = %+v", evs)
+	}
+	if a.Calls() != 3 || b.Calls() != 3 {
+		t.Fatalf("calls = %d, %d", a.Calls(), b.Calls())
+	}
+}
+
+func TestWaitIgnoresBaselineEvents(t *testing.T) {
+	a := &fakeSource{name: "a", steps: []fakeStep{
+		{evs: []Event{{Type: TypeComment, Summary: "baseline"}}},
+		{evs: []Event{{Type: TypeComment, Summary: "real"}}},
+	}}
+	evs, err := Wait(context.Background(), []Source{a}, Options{Interval: tick})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(evs) != 1 || evs[0].Summary != "real" {
+		t.Fatalf("events = %+v", evs)
+	}
+}
+
+func TestWaitAppliesFilter(t *testing.T) {
+	a := &fakeSource{name: "a", steps: []fakeStep{
+		{},
+		{evs: []Event{{Type: TypeComment, Actor: "me", Summary: "mine"}}},
+		{evs: []Event{{Type: TypeComment, Actor: "bob", Summary: "bob's"}, {Type: TypeComment, Actor: "ME"}}},
+	}}
+	evs, err := Wait(context.Background(), []Source{a}, Options{Interval: tick, Filter: Filter{User: "me", ExcludeSelf: true}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(evs) != 1 || evs[0].Summary != "bob's" {
+		t.Fatalf("events = %+v", evs)
+	}
+}
+
+func TestWaitBaselineErrorIsFatal(t *testing.T) {
+	a := &fakeSource{name: "a", steps: []fakeStep{{err: &github.HTTPError{Status: 502}}}}
+	_, err := Wait(context.Background(), []Source{a}, Options{Interval: tick})
+	if err == nil || !strings.Contains(err.Error(), "a:") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestWaitTransientErrorWarnsAndRetries(t *testing.T) {
+	a := &fakeSource{name: "a", steps: []fakeStep{
+		{},
+		{err: &github.HTTPError{Status: 503, URL: "u"}},
+		{evs: []Event{{Type: TypeCommit, Summary: "x"}}},
+	}}
+	var warn bytes.Buffer
+	evs, err := Wait(context.Background(), []Source{a}, Options{Interval: tick, Warn: &warn})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(evs) != 1 {
+		t.Fatalf("events = %+v", evs)
+	}
+	if !strings.Contains(warn.String(), "warning: a:") {
+		t.Fatalf("warn = %q", warn.String())
+	}
+}
+
+func TestWaitFatalErrorDuringPoll(t *testing.T) {
+	a := &fakeSource{name: "a", steps: []fakeStep{{}, {err: &github.HTTPError{Status: 404}}}}
+	_, err := Wait(context.Background(), []Source{a}, Options{Interval: tick})
+	var he *github.HTTPError
+	if !errors.As(err, &he) || he.Status != 404 {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestWaitRateLimitSleepsUntilRetryAt(t *testing.T) {
+	retry := time.Now().Add(80 * time.Millisecond)
+	a := &fakeSource{name: "a", steps: []fakeStep{
+		{},
+		{err: &github.HTTPError{Status: 403, RateLimited: true, RetryAt: retry}},
+		{evs: []Event{{Type: TypeLabel, Summary: "x"}}},
+	}}
+	var warn bytes.Buffer
+	evs, err := Wait(context.Background(), []Source{a}, Options{Interval: tick, Warn: &warn})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(evs) != 1 {
+		t.Fatalf("events = %+v", evs)
+	}
+	if time.Now().Before(retry) {
+		t.Fatalf("returned before RetryAt")
+	}
+	if !strings.Contains(warn.String(), "rate limited") {
+		t.Fatalf("warn = %q", warn.String())
+	}
+}
+
+func TestWaitRateLimitBoundedByTimeout(t *testing.T) {
+	a := &fakeSource{name: "a", steps: []fakeStep{
+		{},
+		{err: &github.HTTPError{Status: 429, RateLimited: true, RetryAt: time.Now().Add(time.Hour)}},
+	}}
+	start := time.Now()
+	_, err := Wait(context.Background(), []Source{a}, Options{Interval: tick, Timeout: 50 * time.Millisecond})
+	if !errors.Is(err, ErrTimeout) {
+		t.Fatalf("err = %v", err)
+	}
+	if time.Since(start) > 2*time.Second {
+		t.Fatalf("took %v", time.Since(start))
+	}
+}
+
+func TestWaitTimeout(t *testing.T) {
+	a := &fakeSource{name: "a"}
+	_, err := Wait(context.Background(), []Source{a}, Options{Interval: tick, Timeout: 30 * time.Millisecond})
+	if !errors.Is(err, ErrTimeout) {
+		t.Fatalf("err = %v", err)
+	}
+	if a.Calls() < 2 {
+		t.Fatalf("calls = %d", a.Calls())
+	}
+}
+
+// ctxSource fails with the context's error once it is done, like an HTTP
+// call cut short.
+type ctxSource struct{ polls int }
+
+func (c *ctxSource) Name() string { return "ctx" }
+func (c *ctxSource) Poll(ctx context.Context) ([]Event, error) {
+	c.polls++
+	if c.polls == 1 {
+		return nil, nil
+	}
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
+func TestWaitTimeoutDuringPoll(t *testing.T) {
+	_, err := Wait(context.Background(), []Source{&ctxSource{}}, Options{Interval: tick, Timeout: 30 * time.Millisecond})
+	if !errors.Is(err, ErrTimeout) {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestWaitCancelled(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() {
+		time.Sleep(30 * time.Millisecond)
+		cancel()
+	}()
+	_, err := Wait(ctx, []Source{&ctxSource{}}, Options{Interval: tick, Timeout: time.Hour})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestWaitNoSources(t *testing.T) {
+	if _, err := Wait(context.Background(), nil, Options{}); err == nil {
+		t.Fatal("expected error")
+	}
+}

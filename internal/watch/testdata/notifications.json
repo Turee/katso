@@ -1,0 +1,47 @@
+[
+  {
+    "id": "100",
+    "unread": true,
+    "reason": "mention",
+    "updated_at": "2026-12-01T11:00:00Z",
+    "last_read_at": null,
+    "subject": {
+      "title": "Add retry to fetcher",
+      "url": "https://api.github.com/repos/octo/hello/pulls/12",
+      "latest_comment_url": "https://api.github.com/repos/octo/hello/issues/comments/5002",
+      "type": "PullRequest"
+    },
+    "repository": {"id": 1, "full_name": "octo/hello", "html_url": "https://github.com/octo/hello"},
+    "url": "https://api.github.com/notifications/threads/100"
+  },
+  {
+    "id": "101",
+    "unread": true,
+    "reason": "subscribed",
+    "updated_at": "2026-12-01T11:05:00Z",
+    "last_read_at": null,
+    "subject": {
+      "title": "Crash on empty input",
+      "url": "https://api.github.com/repos/octo/hello/issues/7",
+      "latest_comment_url": null,
+      "type": "Issue"
+    },
+    "repository": {"id": 1, "full_name": "octo/hello", "html_url": "https://github.com/octo/hello"},
+    "url": "https://api.github.com/notifications/threads/101"
+  },
+  {
+    "id": "102",
+    "unread": false,
+    "reason": "ci_activity",
+    "updated_at": "2026-12-01T11:06:00Z",
+    "last_read_at": "2026-12-01T11:07:00Z",
+    "subject": {
+      "title": "CI workflow run failed for main branch",
+      "url": null,
+      "latest_comment_url": null,
+      "type": "CheckSuite"
+    },
+    "repository": {"id": 1, "full_name": "octo/hello", "html_url": "https://github.com/octo/hello"},
+    "url": "https://api.github.com/notifications/threads/102"
+  }
+]

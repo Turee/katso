@@ -1,0 +1,7 @@
+{
+  "total_count": 2,
+  "check_runs": [
+    {"id": 3001, "head_sha": "1111111111111111111111111111111111111111", "name": "build", "status": "completed", "conclusion": "success", "html_url": "https://github.com/octo/hello/runs/3001", "started_at": "2026-12-01T10:01:00Z", "completed_at": "2026-12-01T10:03:00Z"},
+    {"id": 3002, "head_sha": "1111111111111111111111111111111111111111", "name": "test", "status": "in_progress", "conclusion": null, "html_url": "https://github.com/octo/hello/runs/3002", "started_at": "2026-12-01T10:01:00Z", "completed_at": null}
+  ]
+}
