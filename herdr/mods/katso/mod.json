@@ -1,0 +1,35 @@
+{
+  "place": "none",
+  "title": "Katso",
+  "focusable": true,
+  "palette": [
+    {
+      "title": "Katso watches in a new tab",
+      "command": "tab.new",
+      "args": {
+        "mod": "katso",
+        "name": "Katso"
+      },
+      "words": "katso watch waits github pull request issue commit notifications"
+    },
+    {
+      "title": "Katso watches beside this pane",
+      "command": "pane.split",
+      "args": {
+        "direction": "right",
+        "mod": "katso"
+      },
+      "words": "katso watch waits github pull request issue commit notifications split"
+    },
+    {
+      "title": "Katso: show all threads",
+      "command": "katso.all",
+      "words": "katso watch scope all threads"
+    },
+    {
+      "title": "Katso: show the active terminal only",
+      "command": "katso.active",
+      "words": "katso watch scope active terminal thread"
+    }
+  ]
+}
