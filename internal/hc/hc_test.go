@@ -10,6 +10,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/Turee/katso/internal/proc"
 )
 
 // fakeHC keeps one terminal's labels and records label calls.
@@ -241,7 +243,7 @@ func TestAddWhenGetFailsSetsNothing(t *testing.T) {
 func TestConcurrentWatchersKeepAllEntries(t *testing.T) {
 	f := &fakeHC{labels: map[string]string{}, getDelay: 5 * time.Millisecond}
 	path := filepath.Join(t.TempDir(), "t7.lock")
-	lock := func(ctx context.Context) (func(), error) { return lockFile(ctx, path) }
+	lock := func(ctx context.Context) (func(), error) { return proc.LockFile(ctx, path) }
 	const n = 8
 	ls := make([]*Labeler, n)
 	var wg sync.WaitGroup

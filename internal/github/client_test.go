@@ -392,3 +392,103 @@ func TestPageFull(t *testing.T) {
 		}
 	}
 }
+
+func TestBudgetAndPollInterval(t *testing.T) {
+	reset := time.Now().Add(30 * time.Minute).Unix()
+	var n atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-RateLimit-Limit", "5000")
+		w.Header().Set("X-RateLimit-Remaining", strconv.Itoa(4999-int(n.Load())))
+		w.Header().Set("X-RateLimit-Reset", strconv.FormatInt(reset, 10))
+		w.Header().Set("X-RateLimit-Resource", "core")
+		w.Header().Set("X-Poll-Interval", "60")
+		if r.Header.Get("If-None-Match") == `"v1"` {
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
+		n.Add(1)
+		w.Header().Set("ETag", `"v1"`)
+		fmt.Fprint(w, `[]`)
+	}))
+	defer srv.Close()
+	c := New(srv.URL, "tok")
+	if b := c.Budget(); b.Limit != 0 || b.Charged != 0 {
+		t.Fatalf("initial budget = %+v", b)
+	}
+	for range 2 {
+		if _, err := List[struct{}](context.Background(), c, "/notifications?participating=true"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	b := c.Budget()
+	if b.Limit != 5000 || b.Remaining != 4998 || b.Reset.Unix() != reset {
+		t.Fatalf("budget = %+v", b)
+	}
+	if b.Charged != 1 {
+		t.Fatalf("charged = %d, want 1 (the 304 is free)", b.Charged)
+	}
+	if got := c.PollInterval("/notifications?all=true"); got != time.Minute {
+		t.Fatalf("PollInterval = %v", got)
+	}
+	if got := c.PollInterval("/repos/o/r/notifications"); got != 0 {
+		t.Fatalf("PollInterval of another path = %v", got)
+	}
+}
+
+func TestBudgetIgnoresOtherResources(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-RateLimit-Limit", "30")
+		w.Header().Set("X-RateLimit-Remaining", "1")
+		w.Header().Set("X-RateLimit-Reset", "1")
+		w.Header().Set("X-RateLimit-Resource", "search")
+		fmt.Fprint(w, `{}`)
+	}))
+	defer srv.Close()
+	c := New(srv.URL, "tok")
+	var v struct{}
+	if err := c.GetJSON(context.Background(), "/search/issues", &v); err != nil {
+		t.Fatal(err)
+	}
+	if b := c.Budget(); b.Limit != 0 || b.Charged != 1 {
+		t.Fatalf("budget = %+v", b)
+	}
+}
+
+// A full last page is cached like any other: an unchanged list of exactly
+// per_page items costs only 304s, page 1 and the probe of page 2.
+func TestFullLastPageIsCached(t *testing.T) {
+	var hits [3]atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		page, _ := strconv.Atoi(r.URL.Query().Get("page"))
+		if page == 0 {
+			page = 1
+		}
+		hits[min(page, 2)].Add(1)
+		etag := fmt.Sprintf(`"p%d"`, page)
+		if r.Header.Get("If-None-Match") == etag {
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
+		w.Header().Set("ETag", etag)
+		if page > 1 {
+			fmt.Fprint(w, `[]`)
+			return
+		}
+		fmt.Fprint(w, `[{"id":1},{"id":2}]`)
+	}))
+	defer srv.Close()
+	c := New(srv.URL, "tok")
+	type item struct{ ID int }
+	for range 3 {
+		got, err := List[item](context.Background(), c, "/items?per_page=2")
+		if err != nil || len(got) != 2 {
+			t.Fatalf("%d items, %v", len(got), err)
+		}
+	}
+	if hits[1].Load() != 3 || hits[2].Load() != 3 {
+		t.Fatalf("hits page1=%d page2=%d", hits[1].Load(), hits[2].Load())
+	}
+	if b := c.Budget(); b.Charged != 2 {
+		t.Fatalf("charged %d requests, want 2 (only the first round's)", b.Charged)
+	}
+}

@@ -279,12 +279,21 @@ func commitSnapshot(ref Ref, htmlURL string, checks []rawCheckRun) *Snapshot {
 	}
 }
 
+// fullRefresh is how often an item is fetched in full even when it looks
+// unchanged. Between full fetches, an item whose issue or pull request GET
+// answers 304 reuses its last comments, reviews and review comments, and a
+// head commit whose check runs have all completed reuses them; a full fetch
+// catches what those shortcuts would miss, such as a re-run check.
+const fullRefresh = 2 * time.Minute
+
 // itemSource polls one issue, PR or commit.
 type itemSource struct {
-	c    *github.Client
-	ref  Ref
-	prev *Snapshot
-	now  func() time.Time
+	c        *github.Client
+	ref      Ref
+	prev     *Snapshot
+	now      func() time.Time
+	lastFull time.Time // when the last full fetch succeeded
+	failed   bool      // a fetch failed since then: its cached pages may be newer than prev
 }
 
 // NewItemSource returns a Source that watches one item.
@@ -305,9 +314,15 @@ func (s *itemSource) Describe() (string, string) {
 }
 
 func (s *itemSource) Poll(ctx context.Context) ([]Event, error) {
-	snap, err := s.fetch(ctx)
+	now := s.now()
+	full := s.prev == nil || s.failed || now.Sub(s.lastFull) >= fullRefresh
+	snap, err := s.fetch(ctx, full)
 	if err != nil {
+		s.failed = true
 		return nil, err
+	}
+	if full {
+		s.lastFull, s.failed = now, false
 	}
 	prev := s.prev
 	s.prev = snap
@@ -321,7 +336,9 @@ func (s *itemSource) repoPath() string {
 	return fmt.Sprintf("/repos/%s/%s", s.ref.Owner, s.ref.Repo)
 }
 
-func (s *itemSource) fetch(ctx context.Context) (*Snapshot, error) {
+// fetch builds the item's current snapshot. Unless full, it reuses parts of
+// s.prev that look unchanged (see fullRefresh).
+func (s *itemSource) fetch(ctx context.Context, full bool) (*Snapshot, error) {
 	base := s.repoPath()
 	var issue *rawIssue
 	if s.ref.Kind == "" {
@@ -338,19 +355,31 @@ func (s *itemSource) fetch(ctx context.Context) (*Snapshot, error) {
 	}
 	switch s.ref.Kind {
 	case "commit":
+		html := fmt.Sprintf("%s/%s/%s/commit/%s", htmlBaseFromAPI(s.c.BaseURL), s.ref.Owner, s.ref.Repo, s.ref.SHA)
+		if s.checksSettled(full, s.ref.SHA) {
+			snap := commitSnapshot(s.ref, html, nil)
+			snap.Checks = s.prev.Checks
+			return snap, nil
+		}
 		checks, err := s.checkRuns(ctx, s.ref.SHA)
 		if err != nil {
 			return nil, err
 		}
-		html := fmt.Sprintf("%s/%s/%s/commit/%s", htmlBaseFromAPI(s.c.BaseURL), s.ref.Owner, s.ref.Repo, s.ref.SHA)
 		return commitSnapshot(s.ref, html, checks), nil
 	case "issue":
+		changed := true
 		if issue == nil {
 			var i rawIssue
-			if err := s.c.GetJSON(ctx, fmt.Sprintf("%s/issues/%d", base, s.ref.Number), &i); err != nil {
+			var err error
+			if changed, err = s.c.GetJSONChanged(ctx, fmt.Sprintf("%s/issues/%d", base, s.ref.Number), &i); err != nil {
 				return nil, err
 			}
 			issue = &i
+		}
+		if !changed && !full {
+			snap := issueSnapshot(s.ref, *issue, nil)
+			snap.Comments = s.prev.Comments
+			return snap, nil
 		}
 		comments, err := github.List[rawComment](ctx, s.c, fmt.Sprintf("%s/issues/%d/comments", base, s.ref.Number))
 		if err != nil {
@@ -359,29 +388,46 @@ func (s *itemSource) fetch(ctx context.Context) (*Snapshot, error) {
 		return issueSnapshot(s.ref, *issue, comments), nil
 	default: // pr
 		var p rawPull
-		if err := s.c.GetJSON(ctx, fmt.Sprintf("%s/pulls/%d", base, s.ref.Number), &p); err != nil {
-			return nil, err
-		}
-		comments, err := github.List[rawComment](ctx, s.c, fmt.Sprintf("%s/issues/%d/comments", base, s.ref.Number))
+		changed, err := s.c.GetJSONChanged(ctx, fmt.Sprintf("%s/pulls/%d", base, s.ref.Number), &p)
 		if err != nil {
 			return nil, err
 		}
-		reviews, err := github.List[rawReview](ctx, s.c, fmt.Sprintf("%s/pulls/%d/reviews", base, s.ref.Number))
-		if err != nil {
-			return nil, err
-		}
-		rcs, err := github.List[rawReviewComment](ctx, s.c, fmt.Sprintf("%s/pulls/%d/comments", base, s.ref.Number))
-		if err != nil {
-			return nil, err
-		}
-		var checks []rawCheckRun
-		if p.Head.SHA != "" {
-			if checks, err = s.checkRuns(ctx, p.Head.SHA); err != nil {
+		snap := pullSnapshot(s.ref, p, nil, nil, nil, nil)
+		if changed || full {
+			comments, err := github.List[rawComment](ctx, s.c, fmt.Sprintf("%s/issues/%d/comments", base, s.ref.Number))
+			if err != nil {
 				return nil, err
 			}
+			reviews, err := github.List[rawReview](ctx, s.c, fmt.Sprintf("%s/pulls/%d/reviews", base, s.ref.Number))
+			if err != nil {
+				return nil, err
+			}
+			rcs, err := github.List[rawReviewComment](ctx, s.c, fmt.Sprintf("%s/pulls/%d/comments", base, s.ref.Number))
+			if err != nil {
+				return nil, err
+			}
+			snap.Comments, snap.Reviews, snap.ReviewComments = convertComments(comments), convertReviews(reviews), convertReviewComments(rcs)
+		} else {
+			snap.Comments, snap.Reviews, snap.ReviewComments = s.prev.Comments, s.prev.Reviews, s.prev.ReviewComments
 		}
-		return pullSnapshot(s.ref, p, comments, reviews, rcs, checks), nil
+		switch {
+		case s.checksSettled(full, p.Head.SHA):
+			snap.Checks = s.prev.Checks
+		case p.Head.SHA != "":
+			checks, err := s.checkRuns(ctx, p.Head.SHA)
+			if err != nil {
+				return nil, err
+			}
+			snap.Checks = convertCheckRuns(checks)
+		}
+		return snap, nil
 	}
+}
+
+// checksSettled reports whether the check runs of sha can be taken from
+// s.prev: not a full fetch, the same head, and every run completed.
+func (s *itemSource) checksSettled(full bool, sha string) bool {
+	return !full && s.prev != nil && sha != "" && s.prev.HeadSHA == sha && allCompleted(s.prev.Checks)
 }
 
 func (s *itemSource) checkRuns(ctx context.Context, sha string) ([]rawCheckRun, error) {

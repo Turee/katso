@@ -144,8 +144,17 @@ reason).
 | `2` | `--timeout` reached; nothing printed |
 | `130` | Interrupted (SIGINT, SIGTERM or SIGHUP) |
 
-Transient errors while polling (5xx, network, rate limit) are printed to stderr
-as warnings and retried; on rate limit katso sleeps until the reset time.
+Transient errors while polling (5xx, network) are printed to stderr as warnings
+and retried. A rate limit never ends a wait, not even during the baseline: katso
+stops sending requests and sleeps until GitHub's `Retry-After` or reset time.
+katso also polls no faster than the notifications endpoint's `X-Poll-Interval`,
+and when the hourly budget would run out before its reset it spreads what is
+left (keeping 5% for other tools) over the time until the reset.
+
+A user's katso processes for the same host and `--user` share this through
+`~/.katso/ratelimit/<host>/<login>.json` (GitHub's limit is per account, not
+per token): when one is rate limited the others wait too, and each paces for
+its share of the budget.
 401, 403 and 404 are fatal.
 
 ### Caveat: the baseline is now

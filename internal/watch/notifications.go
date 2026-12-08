@@ -76,6 +76,11 @@ func (s *notificationSource) path() string {
 	return p + "?" + q.Encode()
 }
 
+// MinInterval returns the X-Poll-Interval GitHub last sent for the inbox.
+func (s *notificationSource) MinInterval() time.Duration {
+	return s.c.PollInterval(s.path())
+}
+
 func (s *notificationSource) Poll(ctx context.Context) ([]Event, error) {
 	threads, err := github.List[rawThread](ctx, s.c, s.path())
 	if err != nil {
