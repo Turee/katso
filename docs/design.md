@@ -41,11 +41,11 @@ At least one item or `--notifications` is required.
 
 ### Semantics
 
-1. Baseline: on start, fetch a snapshot of every source. Errors here are fatal (exit 1).
+1. Baseline: on start, fetch a snapshot of every source. Errors here other than a rate limit are fatal (exit 1).
 2. Every `--interval`, fetch a new snapshot of every source, diff against the previous one, apply filters.
 3. As soon as one poll round yields ≥1 event after filtering, print all of that round's events as JSON lines to stdout and exit 0.
 4. Timeout: print nothing on stdout, exit 2. Errors: message on stderr, exit 1. Usage errors: exit 1 with usage on stderr. SIGINT, SIGTERM or SIGHUP: exit 130.
-5. Transient errors during polling (5xx, network, rate limit) are written to stderr as warnings and retried; on rate limit, sleep until the reset time (still bounded by the timeout). 401/403 (non rate limit)/404 are fatal.
+5. Transient errors during polling (5xx, network) are written to stderr as warnings and retried. On a rate limit, in the baseline or later, the rest of the round is skipped and katso sleeps until the retry time (still bounded by the timeout). Rounds are spaced by the largest of `--interval`, the notifications `X-Poll-Interval`, and the pace that makes the core budget (less a 5% reserve, split between all katso processes on the token) last until its reset. Processes share budget, retry time and their pids in `internal/ratestate`'s lock-guarded file `~/.katso/ratelimit/<host>/<login>.json`. 401/403 (non rate limit)/404 are fatal.
 
 Events between two `katso wait` calls are not seen: the baseline is always "now".
 
@@ -91,7 +91,7 @@ func IsTemporary(err error) bool // network errors, 5xx, rate limited
 ```
 
 - Headers: `Authorization: Bearer`, `Accept: application/vnd.github+json`, `X-GitHub-Api-Version: 2022-11-28`, `User-Agent: katso`.
-- ETag cache keyed by full URL: send `If-None-Match` (and `If-Modified-Since` from `Last-Modified`); on 304 return the cached body and cached next link. 304s do not count against the rate limit.
+- ETag cache keyed by full URL: send `If-None-Match` (and `If-Modified-Since` from `Last-Modified`); on 304 return the cached body and cached next link. 304s do not count against the rate limit. A full last page (per_page items, no next link) is followed by a probe of the page after it, so a list that grows past it is still seen while the full page keeps answering 304. `GetJSONChanged` reports whether a body came from a 304.
 - Rate limit: 429, or 403 with `X-RateLimit-Remaining: 0` or `Retry-After` → `RateLimited`, `RetryAt` from `Retry-After` seconds or `X-RateLimit-Reset`.
 - List calls use `per_page=100`.
 - Standard library only. Tests with `httptest`.
@@ -124,6 +124,7 @@ func Wait(ctx context.Context, sources []Source, opt Options) ([]Event, error)
 ```
 
 Snapshot fetch for a PR: `GET /repos/o/r/pulls/N`, `/issues/N/comments`, `/pulls/N/reviews`, `/pulls/N/comments`, `/commits/<head sha>/check-runs` (response is `{check_runs: [...]}`, paginate). Issue: `/issues/N`, `/issues/N/comments`. Commit: check runs only.
+Between full fetches (at most `fullRefresh`, 2 min, apart; and always after a failed fetch) an item skips requests it does not need: when the PR or issue GET answers 304, the comment, review and review-comment lists are reused (new ones change the item's ETag); when every check run of an unchanged head has completed, the check runs are reused. The full fetch catches what this misses, such as a re-run check.
 
 Diff rules:
 - `state`: open/closed/merged changes (actor from closed_by/merged_by when known); draft → `ready_for_review` / `converted_to_draft`.

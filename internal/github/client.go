@@ -25,8 +25,73 @@ type Client struct {
 	UserAgent string
 	HTTP      *http.Client
 
-	mu    sync.Mutex
-	cache map[string]cacheEntry
+	mu       sync.Mutex
+	cache    map[string]cacheEntry
+	budget   Budget
+	pollWait map[string]time.Duration // X-Poll-Interval by URL path
+}
+
+// Budget is the primary ("core") rate-limit state from the latest response
+// that carried it, plus how many requests this client has made that count
+// against it.
+type Budget struct {
+	Limit     int // 0 when no response has carried the headers yet
+	Remaining int
+	Reset     time.Time
+	// Charged counts this client's responses other than 304 Not Modified;
+	// GitHub does not charge conditional requests that return 304.
+	Charged int64
+}
+
+// Budget returns the latest rate-limit state.
+func (c *Client) Budget() Budget {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.budget
+}
+
+// PollInterval returns the X-Poll-Interval GitHub last sent for path, or 0.
+// GitHub sends it on the notifications endpoints to ask clients not to poll
+// more often than that.
+func (c *Client) PollInterval(path string) time.Duration {
+	key := urlPath(c.resolve(path))
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.pollWait[key]
+}
+
+func urlPath(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return raw
+	}
+	return u.Path
+}
+
+// observe records the rate-limit and poll-interval headers of resp.
+func (c *Client) observe(u string, resp *http.Response) {
+	h := resp.Header
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if resp.StatusCode != http.StatusNotModified {
+		c.budget.Charged++
+	}
+	if secs, err := strconv.Atoi(strings.TrimSpace(h.Get("X-Poll-Interval"))); err == nil && secs > 0 {
+		if c.pollWait == nil {
+			c.pollWait = map[string]time.Duration{}
+		}
+		c.pollWait[urlPath(u)] = time.Duration(secs) * time.Second
+	}
+	if r := strings.TrimSpace(h.Get("X-RateLimit-Resource")); r != "" && r != "core" {
+		return
+	}
+	limit, err1 := strconv.Atoi(strings.TrimSpace(h.Get("X-RateLimit-Limit")))
+	remaining, err2 := strconv.Atoi(strings.TrimSpace(h.Get("X-RateLimit-Remaining")))
+	reset, err3 := strconv.ParseInt(strings.TrimSpace(h.Get("X-RateLimit-Reset")), 10, 64)
+	if err1 != nil || err2 != nil || err3 != nil || limit <= 0 {
+		return
+	}
+	c.budget.Limit, c.budget.Remaining, c.budget.Reset = limit, remaining, time.Unix(reset, 0)
 }
 
 type cacheEntry struct {
@@ -34,6 +99,7 @@ type cacheEntry struct {
 	lastModified string
 	body         []byte
 	next         string
+	full         bool // body holds per_page items: see probeNext
 }
 
 // New returns a client for baseURL (see APIBase) authenticating with token.
@@ -111,15 +177,23 @@ func (c *Client) resolve(path string) string {
 // GetJSON fetches path (relative to BaseURL or absolute) and decodes the
 // JSON body into v.
 func (c *Client) GetJSON(ctx context.Context, path string, v any) error {
+	_, err := c.GetJSONChanged(ctx, path, v)
+	return err
+}
+
+// GetJSONChanged is GetJSON that also reports whether the body changed
+// since this client last fetched path: false when GitHub answered 304 Not
+// Modified and v holds the cached body.
+func (c *Client) GetJSONChanged(ctx context.Context, path string, v any) (bool, error) {
 	u := c.resolve(path)
-	body, _, err := c.get(ctx, u)
+	body, _, notModified, err := c.get(ctx, u)
 	if err != nil {
-		return err
+		return false, err
 	}
 	if err := json.Unmarshal(body, v); err != nil {
-		return fmt.Errorf("GET %s: decode: %w", u, err)
+		return false, fmt.Errorf("GET %s: decode: %w", u, err)
 	}
-	return nil
+	return !notModified, nil
 }
 
 // Pages fetches path and every following page (Link rel="next"), calling fn
@@ -127,7 +201,7 @@ func (c *Client) GetJSON(ctx context.Context, path string, v any) error {
 func (c *Client) Pages(ctx context.Context, path string, fn func(body []byte) error) error {
 	u := withPerPage(c.resolve(path))
 	for u != "" {
-		body, next, err := c.get(ctx, u)
+		body, next, _, err := c.get(ctx, u)
 		if err != nil {
 			return err
 		}
@@ -167,12 +241,13 @@ func withPerPage(raw string) string {
 	return u.String()
 }
 
-// get performs a conditional GET of the full URL u, returning the body and
-// the rel="next" link.
-func (c *Client) get(ctx context.Context, u string) ([]byte, string, error) {
+// get performs a conditional GET of the full URL u, returning the body, the
+// next page to fetch (see probeNext) and whether it was served from the
+// cache after a 304.
+func (c *Client) get(ctx context.Context, u string) ([]byte, string, bool, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 	if err != nil {
-		return nil, "", err
+		return nil, "", false, err
 	}
 	if c.Token != "" {
 		req.Header.Set("Authorization", "Bearer "+c.Token)
@@ -203,12 +278,13 @@ func (c *Client) get(ctx context.Context, u string) ([]byte, string, error) {
 	}
 	resp, err := hc.Do(req)
 	if err != nil {
-		return nil, "", err
+		return nil, "", false, err
 	}
 	defer resp.Body.Close()
+	c.observe(u, resp)
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {
-		return nil, "", fmt.Errorf("GET %s: read body: %w", u, err)
+		return nil, "", false, fmt.Errorf("GET %s: read body: %w", u, err)
 	}
 
 	if resp.StatusCode == http.StatusNotModified && haveCached {
@@ -216,30 +292,50 @@ func (c *Client) get(ctx context.Context, u string) ([]byte, string, error) {
 		if l := resp.Header.Get("Link"); l != "" {
 			next = nextLink(l)
 		}
-		return cached.body, next, nil
+		return cached.body, probeNext(u, next, cached.full), true, nil
 	}
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
-		return nil, "", newHTTPError(u, resp, body)
+		return nil, "", false, newHTTPError(u, resp, body)
 	}
 
 	next := nextLink(resp.Header.Get("Link"))
+	full := next == "" && pageFull(u, body)
 	etag := resp.Header.Get("ETag")
 	lm := resp.Header.Get("Last-Modified")
 	c.mu.Lock()
 	if c.cache == nil {
 		c.cache = map[string]cacheEntry{}
 	}
-	// A full page without a rel="next" link is not cached: when the list
-	// grows past it, the page body (and so its ETag) stays the same, a 304
-	// would replay the stale empty next link, and the new page would never
-	// be fetched.
-	if (etag != "" || lm != "") && !(next == "" && pageFull(u, body)) {
-		c.cache[u] = cacheEntry{etag: etag, lastModified: lm, body: body, next: next}
+	if etag != "" || lm != "" {
+		c.cache[u] = cacheEntry{etag: etag, lastModified: lm, body: body, next: next, full: full}
 	} else {
 		delete(c.cache, u)
 	}
 	c.mu.Unlock()
-	return body, next, nil
+	return body, probeNext(u, next, full), false, nil
+}
+
+// probeNext returns next, or for a full page without a next link the URL of
+// the page after it. When a list grows past a full last page, that page's
+// body and ETag stay the same and its 304 replays the old, empty next link,
+// so the new page would never be fetched. Probing the page after it costs a
+// conditional request that GitHub answers with 304 until the list grows.
+func probeNext(u, next string, full bool) string {
+	if next != "" || !full {
+		return next
+	}
+	pu, err := url.Parse(u)
+	if err != nil {
+		return ""
+	}
+	q := pu.Query()
+	page, err := strconv.Atoi(q.Get("page"))
+	if err != nil || page < 1 {
+		page = 1
+	}
+	q.Set("page", strconv.Itoa(page+1))
+	pu.RawQuery = q.Encode()
+	return pu.String()
 }
 
 // pageFull reports whether body holds as many items as the per_page query

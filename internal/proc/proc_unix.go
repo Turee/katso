@@ -1,6 +1,6 @@
 //go:build unix
 
-package hc
+package proc
 
 import (
 	"context"
@@ -10,15 +10,15 @@ import (
 	"time"
 )
 
-// processAlive reports whether pid exists (EPERM means it does, owned by
+// Alive reports whether pid exists (EPERM means it does, owned by
 // someone else).
-func processAlive(pid int) bool {
+func Alive(pid int) bool {
 	err := syscall.Kill(pid, 0)
 	return err == nil || errors.Is(err, syscall.EPERM)
 }
 
-// lockFile takes an exclusive flock on path, retrying until ctx is done.
-func lockFile(ctx context.Context, path string) (func(), error) {
+// LockFile takes an exclusive flock on path, retrying until ctx is done.
+func LockFile(ctx context.Context, path string) (func(), error) {
 	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o600)
 	if err != nil {
 		return nil, err

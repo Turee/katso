@@ -2,6 +2,8 @@ package watch
 
 import (
 	"context"
+	"crypto/sha256"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -21,6 +23,8 @@ type fixtureServer struct {
 	dir   string
 	notif string
 	hits  map[string]int
+	etags bool   // send ETags and answer If-None-Match with 304
+	fail  string // path answered with 500
 }
 
 func (f *fixtureServer) set(dir, notif string) {
@@ -31,9 +35,13 @@ func (f *fixtureServer) set(dir, notif string) {
 
 func (f *fixtureServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	f.mu.Lock()
-	dir, notif := f.dir, f.notif
+	dir, notif, fail := f.dir, f.notif, f.fail
 	f.hits[r.URL.Path]++
 	f.mu.Unlock()
+	if r.URL.Path == fail {
+		http.Error(w, "boom", 500)
+		return
+	}
 	routes := map[string]string{
 		"/repos/octo/hello/issues/12":          "issue_pr.json",
 		"/repos/octo/hello/issues/7":           "issue.json",
@@ -57,8 +65,100 @@ func (f *fixtureServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), 500)
 		return
 	}
+	if f.etags {
+		etag := fmt.Sprintf(`"%x"`, sha256.Sum256(b))
+		if r.Header.Get("If-None-Match") == etag {
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
+		w.Header().Set("ETag", etag)
+	}
 	w.Header().Set("Content-Type", "application/json")
 	w.Write(b)
+}
+
+func (f *fixtureServer) hitsOf(path string) int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.hits[path]
+}
+
+// An unchanged PR reuses its lists, settled checks are not polled again,
+// and a full fetch still happens every fullRefresh.
+func TestItemSourceSkipsUnchanged(t *testing.T) {
+	fs := &fixtureServer{dir: "pr_before", hits: map[string]int{}, etags: true}
+	srv := httptest.NewServer(fs)
+	defer srv.Close()
+	ref, _ := ParseRef("octo/hello#12", "")
+	src := NewItemSource(github.New(srv.URL, "t"), ref).(*itemSource)
+	now := time.Now()
+	src.now = func() time.Time { return now }
+	ctx := context.Background()
+	const comments = "/repos/octo/hello/issues/12/comments"
+	checks1 := "/repos/octo/hello/commits/" + strings.Repeat("1", 40) + "/check-runs"
+	checks2 := "/repos/octo/hello/commits/" + strings.Repeat("2", 40) + "/check-runs"
+
+	for range 3 {
+		if evs, err := src.Poll(ctx); err != nil || len(evs) != 0 {
+			t.Fatalf("unchanged: %v %v", evs, err)
+		}
+	}
+	if n := fs.hitsOf(comments); n != 1 {
+		t.Errorf("comments fetched %d times for an unchanged PR, want 1", n)
+	}
+	if n := fs.hitsOf(checks1); n != 3 {
+		t.Errorf("running checks fetched %d times, want every round (3)", n)
+	}
+
+	fs.set("pr_after", "")
+	evs, err := src.Poll(ctx)
+	if err != nil || len(evs) != 14 {
+		t.Fatalf("after change: %v %v", types(evs), err)
+	}
+	if evs, err := src.Poll(ctx); err != nil || len(evs) != 0 {
+		t.Fatalf("settled: %v %v", evs, err)
+	}
+	if n := fs.hitsOf(checks2); n != 1 {
+		t.Errorf("completed checks fetched %d times, want 1", n)
+	}
+	if n := fs.hitsOf(comments); n != 2 {
+		t.Errorf("comments fetched %d times, want 2", n)
+	}
+
+	now = now.Add(fullRefresh)
+	if _, err := src.Poll(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if fs.hitsOf(comments) != 3 || fs.hitsOf(checks2) != 2 {
+		t.Errorf("full refresh skipped: %v", fs.hits)
+	}
+}
+
+// A round whose PR GET succeeds (and is cached) but whose comments fail
+// must not leave the next round trusting the PR's 304.
+func TestItemSourceFullFetchAfterFailure(t *testing.T) {
+	fs := &fixtureServer{dir: "pr_before", hits: map[string]int{}, etags: true}
+	srv := httptest.NewServer(fs)
+	defer srv.Close()
+	ref, _ := ParseRef("octo/hello#12", "")
+	src := NewItemSource(github.New(srv.URL, "t"), ref)
+	ctx := context.Background()
+	if _, err := src.Poll(ctx); err != nil {
+		t.Fatal(err)
+	}
+	fs.mu.Lock()
+	fs.dir, fs.fail = "pr_after", "/repos/octo/hello/issues/12/comments"
+	fs.mu.Unlock()
+	if _, err := src.Poll(ctx); err == nil {
+		t.Fatal("want an error")
+	}
+	fs.mu.Lock()
+	fs.fail = ""
+	fs.mu.Unlock()
+	evs, err := src.Poll(ctx)
+	if err != nil || len(evs) != 14 {
+		t.Fatalf("after recovery: %v %v", types(evs), err)
+	}
 }
 
 func TestItemSourcePollPR(t *testing.T) {

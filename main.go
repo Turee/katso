@@ -21,6 +21,7 @@ import (
 
 	"github.com/Turee/katso/internal/github"
 	"github.com/Turee/katso/internal/hc"
+	"github.com/Turee/katso/internal/ratestate"
 	"github.com/Turee/katso/internal/watch"
 )
 
@@ -266,6 +267,13 @@ func runWait(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		}
 	}
 
+	var shared watch.Shared
+	if f, err := ratestate.Open(cfg.host, cfg.user); err != nil {
+		fmt.Fprintf(stderr, "katso: warning: shared rate-limit state: %v (pacing alone)\n", err)
+	} else {
+		shared = f
+	}
+
 	evs, err := watch.Wait(ctx, sources, watch.Options{
 		Interval: cfg.interval,
 		Timeout:  cfg.timeout,
@@ -278,6 +286,8 @@ func runWait(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		},
 		Warn:       stderr,
 		OnBaseline: onBaseline,
+		Budget:     client.Budget,
+		Shared:     shared,
 	})
 	switch {
 	case errors.Is(err, watch.ErrTimeout):

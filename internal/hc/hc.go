@@ -13,6 +13,8 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+
+	"github.com/Turee/katso/internal/proc"
 )
 
 // Prefix starts every label key katso sets: katso.<group>.<id>.
@@ -152,7 +154,7 @@ func (l *Labeler) Remove(ctx context.Context) error {
 func (l *Labeler) others(ws []Watcher) []Watcher {
 	alive := l.Alive
 	if alive == nil {
-		alive = processAlive
+		alive = proc.Alive
 	}
 	var out []Watcher
 	for _, w := range ws {
@@ -202,7 +204,7 @@ func (l *Labeler) lock(ctx context.Context) (func(), error) {
 	if l.Lock != nil {
 		return l.Lock(ctx)
 	}
-	return lockFile(ctx, lockPath(l.Terminal))
+	return proc.LockFile(ctx, lockPath(l.Terminal))
 }
 
 // lockPath is a per-terminal lock file in the temp dir.
